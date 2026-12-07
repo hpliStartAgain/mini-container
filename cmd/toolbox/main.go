@@ -1,0 +1,196 @@
+// toolbox 是一个"多合一"的小工具（像 busybox）：静态编译后放进容器的 /bin，用符号链接 /bin/ls → toolbox 的方式提供各个命令。
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var commands = map[string]func(args []string) int{}
+
+func main() {
+	name := filepath.Base(os.Args[0])
+	args := os.Args[1:]
+	if name == "toolbox" {
+		if len(args) == 0 {
+			var names []string
+			for n := range commands {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			fmt.Println("用法：toolbox <命令> [参数]；命令：" + strings.Join(names, " "))
+			os.Exit(0)
+		}
+		name, args = args[0], args[1:]
+	}
+	f, ok := commands[name]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "toolbox：未知的命令 %q\n", name)
+		os.Exit(127)
+	}
+	os.Exit(f(args))
+}
+
+func fail(err error) int {
+	fmt.Fprintln(os.Stderr, err)
+	return 1
+}
+
+func init() {
+	// sh 命令
+	commands["sh"] = func(args []string) int {
+		if len(args) < 2 || args[0] != "-c" {
+			fmt.Fprintln(os.Stderr, "sh：只支持 sh -c \"命令；命令\"")
+			return 2
+		}
+		if os.Getenv("PATH") == "" {
+			os.Setenv("PATH", "/bin")
+		}
+		code := 0
+		for _, part := range strings.Split(strings.Join(args[1:], ""), ";") {
+			f := strings.Fields(part)
+			if len(f) == 0 {
+				continue
+			}
+			cmd := exec.Command(f[0], f[1:]...)
+			if _, builtin := commands[f[0]]; builtin {
+				cmd = exec.Command("/proc/self/exe", f[1:]...)
+				cmd.Args = append([]string{f[0]}, f[1:]...)
+			}
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			err := cmd.Run()
+			code := exitCode(err)
+			if err != nil && code < 0 {
+				fmt.Fprintln(os.Stderr, "sh:", err)
+				code = 127
+			}
+		}
+		return code
+	}
+	// echo 命令
+	commands["echo"] = func(args []string) int {
+		fmt.Println(strings.Join(args, " "))
+		return 0
+	}
+	// true 命令
+	commands["true"] = func(args []string) int {
+		return 0
+	}
+	// false 命令
+	commands["false"] = func(args []string) int {
+		return 1
+	}
+	// exit 命令
+	commands["exit"] = func(args []string) int {
+		if len(args) == 0 {
+			return 0
+		}
+		n, _ := strconv.Atoi(args[0])
+		return n
+	}
+	commands["cat"] = func(args []string) int {
+		for _, a := range args {
+			b, err := os.ReadFile(a)
+			if err != nil {
+				return fail(err)
+			}
+			os.Stdout.Write(b)
+		}
+		return 0
+	}
+	// ls 命令
+	commands["ls"] = func(args []string) int {
+		long := len(args) > 0 && args[0] == "-l"
+		if long {
+			args = args[1:]
+		}
+		if len(args) == 0 {
+			args = []string{"."}
+		}
+		for _, dir := range args {
+			es, err := os.ReadDir(dir)
+			if err != nil {
+				return fail(err)
+			}
+			var names []string
+			for _, e := range es {
+				n := e.Name()
+				if long {
+					p := filepath.Join(dir, e.Name())
+					if info, err := os.Lstat(p); err == nil {
+						n = fmt.Sprintf("%s %8d %s", info.Mode(), info.Size(), e.Name())
+						if info.Mode()&os.ModeSymlink != 0 {
+							t, _ := os.Readlink(p)
+							n += " -> " + t
+						}
+					}
+				}
+				names = append(names, n)
+			}
+			if long {
+				fmt.Println(strings.Join(names, "\n"))
+			} else {
+				fmt.Println(strings.Join(names, " "))
+			}
+		}
+		return 0
+	}
+	// hostname 命令
+	commands["hostname"] = func(args []string) int {
+		if len(args) > 0 {
+			if err := syscall.Sethostname([]byte(args[0])); err != nil {
+				return fail(fmt.Errorf("hostname: %w", err))
+			}
+		}
+		h, _ := os.Hostname()
+		fmt.Println(h)
+		return 0
+	}
+	// id 命令
+	commands["id"] = func([]string) int {
+		fmt.Printf("uid=%d gid=%d\n", os.Getuid(), os.Getgid())
+		return 0
+	}
+	// sleep 命令
+	commands["sleep"] = func(args []string) int {
+		d := 1.0
+		if len(args) > 0 {
+			d, _ = strconv.ParseFloat(args[0], 64)
+		}
+		time.Sleep(time.Duration(d * float64(time.Second)))
+		return 0
+	}
+	// env 命令
+	commands["env"] = func([]string) int {
+		e := os.Environ()
+		sort.Strings(e)
+		fmt.Println(strings.Join(e, "\n"))
+		return 0
+	}
+	// ps 命令
+	commands["ps"] = func([]string) int {
+		// TODO: implement ps
+		return 0
+	}
+}
+
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		ws := ee.Sys().(syscall.WaitStatus)
+		if ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		return ws.ExitStatus()
+	}
+	return -1
+}
