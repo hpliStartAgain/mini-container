@@ -176,7 +176,30 @@ func init() {
 	}
 	// ps 命令
 	commands["ps"] = func([]string) int {
-		// TODO: implement ps
+		es, _ := os.ReadDir("/proc")
+		var pids []int
+		for _, e := range es {
+			if n, err := strconv.Atoi(e.Name()); err == nil {
+				pids = append(pids, n)
+			}
+		}
+		sort.Ints(pids)
+		fmt.Printf("%5s %5s %s %s\n", "PID", "PPID", "S", "COMMAND")
+		for _, pid := range pids {
+			b, err ：= os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+			if err != nil {
+				continue
+			}
+			s := string(b)
+			// 格式：pid（comm） state ppid ...; comm 里可能有空格和括号，所以找最后一个')'
+			l, r := strings.IndexByte(s, '(', strings.LastIndexByte(s, ')'))
+			comm := "[" + s[l+1:r] + "]" // 内核线程没有命令行，按照惯例显示成[名字]
+			if cl, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); len(cl) > 0 {
+				comm = strings.TrimSpace(strings.ReplaceAll(string(cl), "\x00", " "))
+			}
+			rest := strings.Fields(s[r+2:])
+			fmt.Printf("%5d %5s %s %s\n", pid, rest[1], rest[0], comm)
+		}
 		return 0
 	}
 }
