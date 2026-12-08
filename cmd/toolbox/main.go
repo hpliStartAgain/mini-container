@@ -54,7 +54,7 @@ func init() {
 			os.Setenv("PATH", "/bin")
 		}
 		code := 0
-		for _, part := range strings.Split(strings.Join(args[1:], ""), ";") {
+		for _, part := range strings.Split(strings.Join(args[1:], " "), ";") {
 			f := strings.Fields(part)
 			if len(f) == 0 {
 				continue
@@ -66,7 +66,7 @@ func init() {
 			}
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 			err := cmd.Run()
-			code := exitCode(err)
+			code = exitCode(err)
 			if err != nil && code < 0 {
 				fmt.Fprintln(os.Stderr, "sh:", err)
 				code = 127
@@ -186,13 +186,13 @@ func init() {
 		sort.Ints(pids)
 		fmt.Printf("%5s %5s %s %s\n", "PID", "PPID", "S", "COMMAND")
 		for _, pid := range pids {
-			b, err ：= os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+			b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 			if err != nil {
 				continue
 			}
 			s := string(b)
 			// 格式：pid（comm） state ppid ...; comm 里可能有空格和括号，所以找最后一个')'
-			l, r := strings.IndexByte(s, '(', strings.LastIndexByte(s, ')'))
+			l, r := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
 			comm := "[" + s[l+1:r] + "]" // 内核线程没有命令行，按照惯例显示成[名字]
 			if cl, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); len(cl) > 0 {
 				comm = strings.TrimSpace(strings.ReplaceAll(string(cl), "\x00", " "))
@@ -200,6 +200,52 @@ func init() {
 			rest := strings.Fields(s[r+2:])
 			fmt.Printf("%5d %5s %s %s\n", pid, rest[1], rest[0], comm)
 		}
+		return 0
+	}
+	commands["nsinfo"] = func([]string) int {
+		for _, n := range []string{"mnt", "uts", "ipc", "net", "pid", "user", "cgroup"} {
+			t, err := os.Readlink("/proc/self/ns/" + n)
+			if err != nil {
+				t = " (" + err.Error() + ") "
+			}
+			fmt.Printf("%-7s %s\n", n, t)
+		}
+		return 0
+	}
+	commands["mounts"] = func([]string) int {
+		b, err := os.ReadFile("/proc/self/mountinfo")
+		if err != nil {
+			return fail(err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			// mountinfo：ID 父ID 主：次 根 挂载点 选项 ... - 类型 来源 超级块选项
+			f := strings.Fields(line)
+			sep := 0
+			for i, x := range f {
+				if x == "-" {
+					sep = i
+				}
+			}
+			fmt.Printf("%-24s %-10s %s\n", f[4], f[sep+1], f[sep+2])
+		}
+		return 0
+	}
+	commands["cgroupinfo"] = func([]string) int {
+		b, err := os.ReadFile("/proc/self/cgroup")
+		if err != nil {
+			return fail(err)
+		}
+		os.Stdout.Write(b)
+		return 0
+	}
+	commands["orphan"] = func(args []string) int {
+		// 启动一个 sleep 子进程，然后自己马上退出：子进程变成孤儿
+		cmd := exec.Command("/proc/self/exe", "sleep", "2")
+		cmd.Args[0] = "toolbox" // /proc/self/exe 里没有符号链接，显示成 "toolbox" 以便区分
+		if err := cmd.Start(); err != nil {
+			return fail(err)
+		}
+		fmt.Println(cmd.Process.Pid)
 		return 0
 	}
 }
